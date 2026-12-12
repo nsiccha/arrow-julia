@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "prepared_at": "2026-12-12T21:39:34Z",
+  "line": {
+    "repo": "nsiccha/arrow-julia",
+    "ref": "dogfood",
+    "sha": "282da1bde8dc6c3e3f6c6a1b9c12bdd9c9524e5e"
+  },
+  "upstream": {
+    "repo": "apache/arrow-julia",
+    "ref": "main",
+    "sha": "cd08b590a90ccdc1012106e8c4d5b48edf75fd85"
+  },
+  "problems": [
+    {
+      "id": "stringviews-2",
+      "title": "Install Arrow 2 with StringViews 2",
+      "summary": "Registered Arrow 2.8.1 allows only StringViews 1. Upstream accepted the wider range in #599 and later removed the dependency in the 3.0 rewrite.",
+      "role": "fix",
+      "upstream_refs": [
+        {
+          "url": "https://github.com/apache/arrow-julia/pull/599",
+          "relation": "superseded-by"
+        },
+        {
+          "url": "https://github.com/apache/arrow-julia/pull/609",
+          "relation": "related"
+        }
+      ],
+      "draft": null,
+      "fix": {
+        "originals": [
+          "78b93c0a1f9475dbf09143b037e1ec2ea58012a9"
+        ],
+        "commits": []
+      },
+      "depends_on": [],
+      "requires": [],
+      "validation": [
+        {
+          "base": "78b93c0a1f9475dbf09143b037e1ec2ea58012a9",
+          "tests": [
+            "Strict precompile and load with StringViews 2",
+            "Arrow stream round trip"
+          ],
+          "result": "passed",
+          "detail": "String column including Unicode and an empty value round-tripped under Arrow 2.8.1. Tested with a patched Julia 1.10.12 build.",
+          "julia": "1.10.12"
+        },
+        {
+          "base": "282da1bde8dc6c3e3f6c6a1b9c12bdd9c9524e5e",
+          "tests": [
+            "Strict precompile and file round trip on the upstream 3.0 tree"
+          ],
+          "result": "passed",
+          "detail": "Integer and UTF-8 fields round-tripped. This does not test the Arrow 2 consumer API. Tested with a patched Julia 1.10.12 build.",
+          "julia": "1.10.12"
+        }
+      ]
+    }
+  ]
+}
