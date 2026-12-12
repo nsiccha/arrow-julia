@@ -22,6 +22,21 @@ struct Person
     name::String
 end
 
+# Keep these fixtures at top level. Julia 1.0 does not permit type definitions
+# inside the local scope introduced by `@testset`.
+struct DateTimeTZ
+    instant::Int64
+    tz::String
+end
+
+struct Timestamp{TZ}
+    x::Int64
+end
+
+ArrowTypes.ArrowType(::Type{DateTimeTZ}) = Timestamp
+ArrowTypes.toarrow(x::DateTimeTZ) = Timestamp{Symbol(x.tz)}(x.instant)
+ArrowTypes.default(::Type{DateTimeTZ}) = DateTimeTZ(0, "UTC")
+
 @testset "ArrowTypes" begin
     @test ArrowTypes.ArrowKind(MyInt) == ArrowTypes.PrimitiveKind()
     @test ArrowTypes.ArrowKind(Person) == ArrowTypes.StructKind()
@@ -192,20 +207,17 @@ end
         @test eltype(x) == Union{Float64,String}
         @test x == [1.0, 3.14, "hey"]
 
+        x = ArrowTypes.ToArrow(OffsetArray([1, 2, 3], -3:-1))
+        @test x isa ArrowTypes.ToArrow{Int,OffsetVector{Int,Vector{Int}}}
+        @test eltype(x) == Int
+        @test x == [1, 2, 3]
+
+        x = ArrowTypes.ToArrow(OffsetArray(Any[1, 3.14], -3:-2))
+        @test x isa ArrowTypes.ToArrow{Float64,OffsetVector{Any,Vector{Any}}}
+        @test eltype(x) == Float64
+        @test x == [1, 3.14]
+
         @testset "respect non-missing concrete type" begin
-            struct DateTimeTZ
-                instant::Int64
-                tz::String
-            end
-
-            struct Timestamp{TZ}
-                x::Int64
-            end
-
-            ArrowTypes.ArrowType(::Type{DateTimeTZ}) = Timestamp
-            ArrowTypes.toarrow(x::DateTimeTZ) = Timestamp{Symbol(x.tz)}(x.instant)
-            ArrowTypes.default(::Type{DateTimeTZ}) = DateTimeTZ(0, "UTC")
-
             T = Union{DateTimeTZ,Missing}
             @test !ArrowTypes.concrete_or_concreteunion(ArrowTypes.ArrowType(T))
             @test eltype(ArrowTypes.ToArrow(T[missing])) == Union{Timestamp{:UTC},Missing}
