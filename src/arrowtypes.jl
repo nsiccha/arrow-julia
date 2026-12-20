@@ -1053,6 +1053,22 @@ function _arrowtypeslogicaleltype(ctx::_ArrowTypesContext, f::AC.Field)
     end
 end
 
+# Public containers around built-in scalar labels follow the same shape
+# rules as typed views. Include plain siblings on the routed path too.
+# Custom and unknown labels retain the ArrowTypes fallback representation.
+const _BUILTIN_SCALAR_LABELS =
+    map(T -> String(ArrowTypes.arrowname(T)), (Symbol, Char, VersionNumber, UUIDs.UUID))
+
+function _builtinlabels(f::AC.Field)
+    ext = _arrowtypesextension(f)
+    ext === nothing && return all(_builtinlabels, f.children)
+    name = first(ext)
+    return isempty(f.children) && (_facadelabel(name) || name in _BUILTIN_SCALAR_LABELS)
+end
+
+_typedparent(f::AC.Field) =
+    _arrowtypesextension(f) === nothing && _viewablelayout(f) && _builtinlabels(f)
+
 function _arrowtypespubliceltype(ctx::_ArrowTypesContext, f::AC.Field)
     # Row restoration asks per value: a cache hit must not construct the
     # memoization thunk.
@@ -1078,13 +1094,27 @@ function _arrowtypespubliceltype(ctx::_ArrowTypesContext, f::AC.Field)
         elseif t isa Union{AC.ListType,AC.ListViewType,AC.FixedSizeListType}
             length(f.children) == 1 || return _withmissingtype(Vector{Any}, f.nullable)
             E = _arrowtypespubliceltype(ctx, f.children[1])
+            if t isa AC.FixedSizeListType && _tuplerow(t, E) && _typedparent(f)
+                return _withmissingtype(NTuple{t.listsize,E}, f.nullable)
+            end
             shape = _tensorshape(f)
             T = shape === nothing ? Vector{E} : Array{Union{Missing,E},length(first(shape))}
             return _withmissingtype(T, f.nullable)
         elseif t isa AC.StructType
+            if _typedparent(f)
+                names = Tuple(_liftsymbol!(ctx, c.name, f.name) for c in f.children)
+                types = Tuple(_arrowtypespubliceltype(ctx, c) for c in f.children)
+                return _withmissingtype(NamedTuple{names,Tuple{types...}}, f.nullable)
+            end
             foreach(child -> _arrowtypespubliceltype(ctx, child), f.children)
             return _withmissingtype(Vector{Pair{String,Any}}, f.nullable)
         elseif t isa AC.MapType
+            if _typedparent(f)
+                key, value = only(f.children).children
+                K = _arrowtypespubliceltype(ctx, key)
+                V = _arrowtypespubliceltype(ctx, value)
+                return _withmissingtype(MapValue{K,V}, f.nullable)
+            end
             foreach(child -> _arrowtypespubliceltype(ctx, child), f.children)
             return _withmissingtype(Vector{Pair{Any,Any}}, f.nullable)
         elseif t isa AC.UnionType
@@ -1320,7 +1350,8 @@ function _arrowtypesstoragevalue(
                 return _tensorvalue(flat, shape...)
             end
         end
-        if t isa AC.FixedSizeListType && extension_shape
+        if t isa AC.FixedSizeListType &&
+           (extension_shape || Base.nonmissingtype(_arrowtypespubliceltype(ctx, f)) <: Tuple)
             _chargevector!(ctx.budget, Any, length(vals), "ArrowTypes tuple storage")
             out = Tuple(vals)
             # The tuple construction and the dynamic hook call each copy
@@ -1366,7 +1397,9 @@ function _arrowtypesstoragevalue(
                 rawdomain=rawdomain,
             )
         end
-        if extension_shape
+        if !extension_shape
+            NT = Base.nonmissingtype(_arrowtypespubliceltype(ctx, f))
+        else
             # Rebuilding the storage base type per row walks every child and
             # re-applies the NamedTuple constructor. A registered Field's
             # target cache carries the exact type; an unlabeled Field reads
@@ -1378,32 +1411,25 @@ function _arrowtypesstoragevalue(
                 tgt[2] !== nothing ? tgt[3] :
                 tgt[1] === false ? Base.nonmissingtype(_arrowtypeslogicaleltype(ctx, f)) :
                 _arrowtypesstoragebasetype(ctx, f)
-            if NT <: NamedTuple
-                _chargevector!(
-                    ctx.budget,
-                    Any,
-                    length(vals),
-                    "ArrowTypes NamedTuple storage",
-                )
-                # The transient tuple and the constructed row each copy the
-                # row's inline (isbits) payload; heap-backed children only
-                # contribute pointer slots, which sizeof reflects.
-                NT isa DataType &&
-                    isconcretetype(NT) &&
-                    _chargeobject!(
-                        ctx.budget,
-                        AC.checked_mul(Int64(2), Int64(sizeof(NT))),
-                        "ArrowTypes NamedTuple payload",
-                    )
-                return NT(Tuple(vals))
-            end
+        end
+        if NT <: NamedTuple
             _chargevector!(
                 ctx.budget,
-                Pair{String,Any},
+                Any,
                 length(vals),
-                "ArrowTypes converted struct value",
+                "ArrowTypes NamedTuple storage",
             )
-            return Pair{String,Any}[f.children[i].name => vals[i] for i in eachindex(vals)]
+            # The transient tuple and the constructed row each copy the
+            # row's inline (isbits) payload; heap-backed children only
+            # contribute pointer slots, which sizeof reflects.
+            NT isa DataType &&
+                isconcretetype(NT) &&
+                _chargeobject!(
+                    ctx.budget,
+                    AC.checked_mul(Int64(2), Int64(sizeof(NT))),
+                    "ArrowTypes NamedTuple payload",
+                )
+            return NT(Tuple(vals))
         end
         _chargevector!(
             ctx.budget,
@@ -1414,7 +1440,7 @@ function _arrowtypesstoragevalue(
         # The raw-domain path (a label with no resolvable target) rebuilds
         # every child pair with freshly boxed scalars; reserve that beside
         # the pair vector.
-        _chargerestoredelements!(
+        extension_shape || _chargerestoredelements!(
             ctx.budget,
             AC.checked_mul(Int64(3), Int64(length(vals))),
             "ArrowTypes raw struct rows",
@@ -1477,6 +1503,11 @@ function _arrowtypesstoragevalue(
                 out[first(kv)] = last(kv)
             end
             return out
+        end
+        R = Base.nonmissingtype(_arrowtypespubliceltype(ctx, f))
+        # A Dict would discard duplicate keys and change the entry order.
+        if R <: MapValue
+            return _storeas(MapVector{R}, (vals,), ctx.budget)[1]
         end
         return vals
     end

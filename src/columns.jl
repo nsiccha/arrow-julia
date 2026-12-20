@@ -1877,6 +1877,9 @@ const _MAX_ROW_FIELDS = 64
 # 1.5 s, 17 deep about 50 s, and structs 32 deep over 8 minutes.
 const _MAX_ROW_DEPTH = 8
 const _MAX_TUPLE_ROW = 64
+# A tuple of a non-concrete `E` (nullable values) is an abstract type:
+# every row would be boxed, with up to 2^N runtime types.
+_tuplerow(t::AC.FixedSizeListType, E) = t.listsize <= _MAX_TUPLE_ROW && isconcretetype(E)
 
 """
     Arrow.ListValue{T} <: AbstractVector{T}
@@ -1998,12 +2001,7 @@ function _rowtype(f::AC.Field, ctx::_ViewContext, datas)
         return MapValue{K,V}
     end
     E = _vieweltype(f.children[1], _childdatas(datas, 1), ctx)
-    # A tuple of a non-concrete `E` (nullable values) is an abstract type:
-    # every row would be boxed, with up to 2^N runtime types.
-    t isa AC.FixedSizeListType &&
-        t.listsize <= _MAX_TUPLE_ROW &&
-        isconcretetype(E) &&
-        return NTuple{t.listsize,E}
+    t isa AC.FixedSizeListType && _tuplerow(t, E) && return NTuple{t.listsize,E}
     return ListValue{E}
 end
 

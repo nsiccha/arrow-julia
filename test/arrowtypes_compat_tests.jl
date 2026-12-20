@@ -4944,6 +4944,53 @@ end
     end
 end
 
+@testset "built-in scalar labels preserve their public containers" begin
+    for x in (:a, UUID(1), 'c', Day(2), v"1.2.3", Int128(4))
+        row = (id=1, kind=x)
+        source = (
+            record=[row, missing],
+            pair=[(x, x), (x, x)],
+            items=[[row], [row]],
+            nested=[(inner=row, plain=(n=1,)), (inner=row, plain=(n=2,))],
+            byname=[Dict("kind" => x), Dict{String,typeof(x)}()],
+            bykey=[Dict(x => row), Dict(x => row)],
+        )
+        for file in (false, true)
+            bytes = arrowtypes_test_bytes(source; file)
+            table = Arrow.Table(bytes)
+            @test eltype(table.record) === Union{Missing,typeof(row)}
+            @test table.byname[1] isa Arrow.MapValue
+            @test table.byname[1]["kind"] === x
+            for name in keys(source)
+                @test isequal(table[name], source[name])
+            end
+            again = arrowtypes_test_table(table; file)
+            @test isequal(again.record, source.record)
+            @test isequal(again.bykey, source.bykey)
+        end
+    end
+    # An Arrow map can have repeated keys. Preserve order and last-key lookup.
+    mt = arrowtypes_test_table((m=[Dict("k" => :a)],); file=false)
+    field = only(getfield(mt, :schema).fields)
+    pairs = ["k" => "a", "k" => "b"]
+    m = Arrow._arrowtypesvalue(Arrow._ArrowTypesContext(), field, pairs)
+    @test collect(m) == ["k" => :a, "k" => :b]
+    @test m["k"] === :b
+
+    # A nullable child still needs the list representation.
+    optional = NTuple{2,Union{Missing,Symbol}}[(:a, missing)]
+    t = arrowtypes_test_table((r=optional,); file=true)
+    @test t.r[1] isa AbstractVector
+    @test isequal(t.r[1], [:a, missing])
+
+    R = @NamedTuple{id::Int64, kind::Symbol}
+    for rows in (R[], Union{Missing,R}[missing])
+        t = arrowtypes_test_table((r=rows,); file=true)
+        @test eltype(t.r) === eltype(rows)
+        @test isequal(t.r, rows)
+    end
+end
+
 @testset "nested custom values" begin
     lists = [
         ArrowTypesTestID[ArrowTypesTestID(1), ArrowTypesTestID(2)],
